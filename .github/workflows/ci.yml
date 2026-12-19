@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # Pull requests run CI through their own trigger; running it for pushes to
+  # their branches as well would only duplicate every job.
   push:
+    branches: [main]
   pull_request:
 
 permissions:

@@ -59,6 +59,7 @@ const char *kind_name(enum sock_kind k)
     case KIND_ICMP_DGRAM: return "ICMP (unprivileged)";
     case KIND_ICMP_RAW:   return "ICMP (raw)";
     case KIND_UDP:        return "UDP";
+    case KIND_TCP:        return "TCP";
     }
     return "?";
 }

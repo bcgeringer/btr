@@ -19,6 +19,15 @@
  *                    any Linux. The probe id is put in the destination port,
  *                    which the kernel hands back as msg_name on the error
  *                    queue.
+ *
+ *   KIND_TCP         (-T) one non-blocking connect() per probe, also with
+ *                    IP_RECVERR, so no privileges are needed. A router's
+ *                    "TTL exceeded" lands on that socket's error queue; the
+ *                    destination answers SYN-ACK (port open) or RST (closed).
+ *                    The kernel resends an unanswered SYN after about 1 s, and
+ *                    an answer to the resent SYN cannot be timed correctly, so
+ *                    TCP_USER_TIMEOUT ends each attempt there and later answers
+ *                    are discarded: TCP probes time out after at most ~1 s.
  */
 #include "probe.h"
 
@@ -26,6 +35,7 @@
 #include <linux/errqueue.h>
 #include <netdb.h>
 #include <netinet/icmp6.h>
+#include <netinet/tcp.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -115,32 +125,78 @@ static int open_udp(struct prober *p)
     return fd;
 }
 
-static int bind_source(struct prober *p, const struct config *cfg, char *err, size_t errlen)
+static int bind_source(const struct prober *p, int fd, char *err, size_t errlen)
 {
-    if (cfg->iface) {
-        if (setsockopt(p->fd, SOL_SOCKET, SO_BINDTODEVICE, cfg->iface,
-                       (socklen_t)strlen(cfg->iface) + 1) < 0) {
+    if (p->iface) {
+        if (setsockopt(fd, SOL_SOCKET, SO_BINDTODEVICE, p->iface,
+                       (socklen_t)strlen(p->iface) + 1) < 0) {
             snprintf(err, errlen, "cannot bind to interface %s: %s",
-                     cfg->iface, strerror(errno));
+                     p->iface, strerror(errno));
             return -1;
         }
     }
-    if (cfg->srcaddr) {
+    if (p->srcaddr) {
         struct addrinfo hints = { .ai_family = p->family,
                                   .ai_flags = AI_NUMERICHOST | AI_PASSIVE };
         struct addrinfo *ai = NULL;
-        int rc = getaddrinfo(cfg->srcaddr, NULL, &hints, &ai);
+        int rc = getaddrinfo(p->srcaddr, NULL, &hints, &ai);
         if (rc != 0) {
-            snprintf(err, errlen, "bad source address %s: %s", cfg->srcaddr, gai_strerror(rc));
+            snprintf(err, errlen, "bad source address %s: %s", p->srcaddr, gai_strerror(rc));
+            errno = EINVAL;
             return -1;
         }
-        rc = bind(p->fd, ai->ai_addr, ai->ai_addrlen);
+        rc = bind(fd, ai->ai_addr, ai->ai_addrlen);
+        int e = errno;
         freeaddrinfo(ai);
         if (rc < 0) {
-            snprintf(err, errlen, "cannot bind to %s: %s", cfg->srcaddr, strerror(errno));
+            snprintf(err, errlen, "cannot bind to %s: %s", p->srcaddr, strerror(e));
+            errno = e;
             return -1;
         }
     }
+    return 0;
+}
+
+/* Answer window for a TCP probe: the kernel resends the SYN after ~1 s. */
+#define TCP_MAX_WAIT_MS 1000.0
+
+/* Opens a socket per probe and starts connecting. */
+static int tcp_start(struct prober *p, struct probe_slot *s, int ttl)
+{
+    int fd = socket(p->family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, IPPROTO_TCP);
+    if (fd < 0)
+        return -errno;
+    char err[256];
+    unsigned user_timeout = (unsigned)p->max_rtt_ms;
+    struct linger lg = { .l_onoff = 1, .l_linger = 0 };   /* close() sends RST */
+    if (p->family == AF_INET)
+        setsockopt(fd, SOL_IP, IP_TTL, &ttl, sizeof ttl);
+    else
+        setsockopt(fd, SOL_IPV6, IPV6_UNICAST_HOPS, &ttl, sizeof ttl);
+    if (set_recverr(fd, p->family) < 0 ||
+        setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &user_timeout, sizeof user_timeout) < 0 ||
+        setsockopt(fd, SOL_SOCKET, SO_LINGER, &lg, sizeof lg) < 0 ||
+        bind_source(p, fd, err, sizeof err) < 0) {
+        int e = errno;
+        close(fd);
+        return -e;
+    }
+
+    struct sockaddr_storage to = p->dst;
+    if (to.ss_family == AF_INET)
+        ((struct sockaddr_in *)&to)->sin_port = htons((uint16_t)p->base_port);
+    else
+        ((struct sockaddr_in6 *)&to)->sin6_port = htons((uint16_t)p->base_port);
+
+    s->immediate = 0;
+    if (connect(fd, (struct sockaddr *)&to, p->dstlen) == 0 || errno == ECONNREFUSED) {
+        s->immediate = 1;   /* loopback can answer inside connect() itself */
+    } else if (errno != EINPROGRESS) {
+        int e = errno;
+        close(fd);
+        return -e;
+    }
+    s->fd = fd;
     return 0;
 }
 
@@ -156,7 +212,27 @@ int prober_open(struct prober *p, const struct config *cfg,
     p->psize = cfg->psize;
     p->base_port = cfg->port;
     p->ident = (uint16_t)(getpid() & 0xffff);
+    p->iface = cfg->iface;
+    p->srcaddr = cfg->srcaddr;
+    p->max_rtt_ms = cfg->timeout * 1000.0;
+    for (unsigned i = 0; i < PROBE_RING; i++)
+        p->ring[i].fd = -1;
     *fell_back = 0;
+
+    if (cfg->mode == MODE_TCP) {
+        /* Sockets are made per probe; check now that TCP works at all. */
+        p->kind = KIND_TCP;
+        if (p->max_rtt_ms > TCP_MAX_WAIT_MS)
+            p->max_rtt_ms = TCP_MAX_WAIT_MS;
+        int fd = socket(p->family, SOCK_STREAM | SOCK_CLOEXEC, IPPROTO_TCP);
+        if (fd < 0) {
+            snprintf(err, errlen, "cannot open TCP socket: %s", strerror(errno));
+            return -1;
+        }
+        int rc = bind_source(p, fd, err, errlen);
+        close(fd);
+        return rc;
+    }
 
     if (cfg->mode == MODE_ICMP) {
         int dgram_errno, raw_errno;
@@ -187,7 +263,7 @@ int prober_open(struct prober *p, const struct config *cfg,
         }
         p->kind = KIND_UDP;
     }
-    if (bind_source(p, cfg, err, errlen) < 0) {
+    if (bind_source(p, p->fd, err, errlen) < 0) {
         close(p->fd);
         p->fd = -1;
         return -1;
@@ -199,6 +275,17 @@ int prober_send(struct prober *p, int ttl, const struct timespec *now)
 {
     unsigned id = p->counter++ % PROBE_RING;
     struct probe_slot *s = &p->ring[id];
+
+    if (s->fd >= 0) {   /* slot reused while still open: should not happen */
+        close(s->fd);
+        s->fd = -1;
+    }
+    if (p->kind == KIND_TCP) {
+        s->active = 1;
+        s->ttl = ttl;
+        s->sent = *now;
+        return tcp_start(p, s, ttl);   /* on failure the slot times out as lost */
+    }
 
     if (p->family == AF_INET)
         setsockopt(p->fd, SOL_IP, IP_TTL, &ttl, sizeof ttl);
@@ -258,8 +345,15 @@ static void deliver(struct prober *p, unsigned id, const struct sockaddr_storage
         return;
     struct timespec now;
     ts_now(&now);
+    double rtt = ts_ms(&s->sent, &now);
+    if (rtt > p->max_rtt_ms)
+        return;   /* too late to trust (TCP SYN resent): let it expire as lost */
     s->active = 0;
-    fn(ctx, s->ttl, from, ts_ms(&s->sent, &now), type);
+    if (s->fd >= 0) {
+        close(s->fd);
+        s->fd = -1;
+    }
+    fn(ctx, s->ttl, from, rtt, type);
 }
 
 static enum reply_type unreach_type(const struct prober *p, const struct sockaddr_storage *from)
@@ -316,9 +410,10 @@ static void parse_raw6(struct prober *p, const uint8_t *b, size_t n,
     deliver(p, id, from, b[0] == ICMP6_TIMXCEED ? REPLY_TTL : unreach_type(p, from), fn, ctx);
 }
 
-/* Error queue (ping and UDP sockets): one ICMP error per message. */
-static void parse_errqueue(struct prober *p, struct msghdr *msg, const uint8_t *b, size_t n,
-                           reply_fn fn, void *ctx)
+/* Reads the ICMP error in an error-queue message: who sent it and what it
+ * means. Returns 0 if it is not a TTL-exceeded or unreachable error. */
+static int errqueue_icmp(const struct prober *p, struct msghdr *msg,
+                         struct sockaddr_storage *from, enum reply_type *type)
 {
     struct sock_extended_err *ee = NULL;
     for (struct cmsghdr *c = CMSG_FIRSTHDR(msg); c; c = CMSG_NXTHDR(msg, c)) {
@@ -327,7 +422,7 @@ static void parse_errqueue(struct prober *p, struct msghdr *msg, const uint8_t *
             ee = (struct sock_extended_err *)CMSG_DATA(c);
     }
     if (!ee)
-        return;
+        return 0;
 
     int ttl_exceeded, unreach;
     if (ee->ee_origin == SO_EE_ORIGIN_ICMP) {
@@ -337,19 +432,30 @@ static void parse_errqueue(struct prober *p, struct msghdr *msg, const uint8_t *
         ttl_exceeded = ee->ee_type == ICMP6_TIMXCEED;
         unreach = ee->ee_type == ICMP6_UNREACH;
     } else {
-        return;   /* local errors (EMSGSIZE etc.): the probe will time out */
+        return 0;   /* local errors (EMSGSIZE etc.): the probe will time out */
     }
     if (!ttl_exceeded && !unreach)
-        return;
+        return 0;
 
-    struct sockaddr_storage from;
-    memset(&from, 0, sizeof from);
+    memset(from, 0, sizeof *from);
     const struct sockaddr *off = SO_EE_OFFENDER(ee);
     if (off->sa_family == AF_INET)
-        memcpy(&from, off, sizeof(struct sockaddr_in));
+        memcpy(from, off, sizeof(struct sockaddr_in));
     else if (off->sa_family == AF_INET6)
-        memcpy(&from, off, sizeof(struct sockaddr_in6));
+        memcpy(from, off, sizeof(struct sockaddr_in6));
     else
+        return 0;
+    *type = ttl_exceeded ? REPLY_TTL : unreach_type(p, from);
+    return 1;
+}
+
+/* Error queue (ping and UDP sockets): one ICMP error per message. */
+static void parse_errqueue(struct prober *p, struct msghdr *msg, const uint8_t *b, size_t n,
+                           reply_fn fn, void *ctx)
+{
+    struct sockaddr_storage from;
+    enum reply_type type;
+    if (!errqueue_icmp(p, msg, &from, &type))
         return;
 
     unsigned id;
@@ -368,7 +474,7 @@ static void parse_errqueue(struct prober *p, struct msghdr *msg, const uint8_t *
             return;
         id = (unsigned)(b[6] << 8 | b[7]);
     }
-    deliver(p, id, &from, ttl_exceeded ? REPLY_TTL : unreach_type(p, &from), fn, ctx);
+    deliver(p, id, &from, type, fn, ctx);
 }
 
 /* Returns 1 if a message was consumed, 0 when the queue is empty. */
@@ -408,7 +514,79 @@ static int recv_one(struct prober *p, int flags, reply_fn fn, void *ctx)
     return 1;
 }
 
-void prober_recv(struct prober *p, reply_fn fn, void *ctx)
+/* A TCP probe's socket became ready: router error, SYN-ACK or RST. */
+static void tcp_event(struct prober *p, unsigned id, reply_fn fn, void *ctx)
+{
+    struct probe_slot *s = &p->ring[id];
+    if (!s->active || s->fd < 0)
+        return;
+    if (s->immediate) {
+        deliver(p, id, &p->dst, REPLY_DEST, fn, ctx);
+        return;
+    }
+
+    uint8_t buf[256];
+    union { char c[512]; struct cmsghdr align; } cbuf;
+    struct sockaddr_storage name, from;
+    enum reply_type type;
+    struct iovec iov = { .iov_base = buf, .iov_len = sizeof buf };
+    struct msghdr msg = {
+        .msg_name = &name, .msg_namelen = sizeof name,
+        .msg_iov = &iov, .msg_iovlen = 1,
+        .msg_control = cbuf.c, .msg_controllen = sizeof cbuf.c,
+    };
+    if (recvmsg(s->fd, &msg, MSG_ERRQUEUE | MSG_DONTWAIT) >= 0 &&
+        errqueue_icmp(p, &msg, &from, &type)) {
+        deliver(p, id, &from, type, fn, ctx);
+        return;
+    }
+
+    int err = 0;
+    socklen_t len = sizeof err;
+    getsockopt(s->fd, SOL_SOCKET, SO_ERROR, &err, &len);
+    if (err == 0 || err == ECONNREFUSED) {
+        /* SYN-ACK (port open) or RST (port closed): the host answered. */
+        deliver(p, id, &p->dst, REPLY_DEST, fn, ctx);
+        return;
+    }
+    /* Timed out or a local error: no answer. Stop polling; it expires as lost. */
+    close(s->fd);
+    s->fd = -1;
+}
+
+int prober_pollfds(struct prober *p, struct pollfd *fds, int max)
+{
+    if (p->kind != KIND_TCP) {
+        if (max < 1)
+            return 0;
+        fds[0] = (struct pollfd){ .fd = p->fd, .events = POLLIN };
+        return 1;
+    }
+    int n = 0;
+    for (unsigned i = 0; i < PROBE_RING && n < max; i++) {
+        if (p->ring[i].active && p->ring[i].fd >= 0) {
+            fds[n] = (struct pollfd){ .fd = p->ring[i].fd, .events = POLLOUT };
+            p->poll_slot[n++] = i;
+        }
+    }
+    return n;
+}
+
+static void prober_recv(struct prober *p, reply_fn fn, void *ctx);
+
+void prober_handle(struct prober *p, const struct pollfd *fds, int n, reply_fn fn, void *ctx)
+{
+    if (p->kind != KIND_TCP) {
+        if (n > 0 && fds[0].revents)
+            prober_recv(p, fn, ctx);
+        return;
+    }
+    for (int i = 0; i < n; i++)
+        if (fds[i].revents)
+            tcp_event(p, p->poll_slot[i], fn, ctx);
+}
+
+static void prober_recv(struct prober *p, reply_fn fn, void *ctx)
 {
     for (int i = 0; i < 512 && recv_one(p, 0, fn, ctx); i++)
         ;
@@ -420,10 +598,16 @@ void prober_recv(struct prober *p, reply_fn fn, void *ctx)
 void prober_expire(struct prober *p, const struct timespec *now, double timeout_ms,
                    lost_fn fn, void *ctx)
 {
+    if (timeout_ms > p->max_rtt_ms)
+        timeout_ms = p->max_rtt_ms;
     for (unsigned i = 0; i < PROBE_RING; i++) {
         struct probe_slot *s = &p->ring[i];
         if (s->active && ts_ms(&s->sent, now) >= timeout_ms) {
             s->active = 0;
+            if (s->fd >= 0) {
+                close(s->fd);
+                s->fd = -1;
+            }
             fn(ctx, s->ttl);
         }
     }
@@ -431,8 +615,13 @@ void prober_expire(struct prober *p, const struct timespec *now, double timeout_
 
 void prober_clear(struct prober *p)
 {
-    for (unsigned i = 0; i < PROBE_RING; i++)
+    for (unsigned i = 0; i < PROBE_RING; i++) {
         p->ring[i].active = 0;
+        if (p->ring[i].fd >= 0) {
+            close(p->ring[i].fd);
+            p->ring[i].fd = -1;
+        }
+    }
 }
 
 int prober_inflight(const struct prober *p)

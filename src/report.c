@@ -100,6 +100,8 @@ void print_json(struct state *st)
     json_str(ts);
     printf(",\n  \"method\": ");
     json_str(kind_name(st->kind));
+    if (st->kind == KIND_TCP)
+        printf(",\n  \"port\": %d", st->cfg.port);
     printf(",\n  \"rounds\": %lu,\n  \"reached\": %s,\n  \"hops\": [",
            st->rounds, st->reached ? "true" : "false");
 

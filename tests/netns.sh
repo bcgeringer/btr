@@ -85,6 +85,35 @@ check "raw ICMP, IPv6" "ICMP (raw)" fd00:2::2 ""
 check "UDP, IPv4"      "UDP"        10.0.2.2  -u
 check "UDP, IPv6"      "UDP"        fd00:2::2 -u
 
+# TCP: a listener answers SYN-ACK; a closed port answers RST. Both mean "reached".
+$T python3 -c '
+import socket, time
+s = socket.create_server(("::", 8080), family=socket.AF_INET6, dualstack_ipv6=True)
+time.sleep(60)' &
+LISTENER=$!
+sleep 0.5
+check "TCP open port, IPv4"   "TCP" 10.0.2.2  "-T -P 8080"
+check "TCP open port, IPv6"   "TCP" fd00:2::2 "-T -P 8080"
+check "TCP closed port, IPv4" "TCP" 10.0.2.2  "-T -P 9"
+check "TCP closed port, IPv6" "TCP" fd00:2::2 "-T -P 9"
+kill $LISTENER 2>/dev/null || true
+
+# The kernel resends an unanswered SYN after ~1 s. With the target 1.5 s away,
+# TCP must count it as lost, never report a bogus ~1000 ms time.
+if $R tc qdisc add dev r1 root netem delay 1500ms 2>/dev/null; then
+    out=$("$BTR" -T -P 9 -j -n -c 2 -i 0.2 10.0.2.2 2>/dev/null) || true
+    if printf '%s' "$out" | grep '"hop": 1,' | grep -q '"received": 2' &&
+       ! printf '%s' "$out" | grep '"hop": 2,' | grep -q '"received": [1-9]'; then
+        echo "ok   TCP answers after the SYN resend are not trusted"
+    else
+        echo "FAIL TCP answers after the SYN resend are not trusted"
+        printf '%s\n' "$out" | sed 's/^/     /'; fail=1
+    fi
+    $R tc qdisc del dev r1 root
+else
+    echo "skip TCP SYN-resend check (netem not available)"
+fi
+
 # No ping sockets and no CAP_NET_RAW: btr must fall back to UDP on its own.
 NOCAPS="setpriv --securebits=+noroot,+noroot_locked --inh-caps=-all --bounding-set=-all"
 check "fallback to UDP, IPv4" "UDP" 10.0.2.2  "" $NOCAPS

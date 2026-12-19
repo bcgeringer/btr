@@ -134,7 +134,12 @@ static void draw_header(struct state *st, int cols)
         snprintf(left, sizeof left, " %s -> %s", host, st->dst_str);
     else
         snprintf(left, sizeof left, " %s -> %s (%s)", host, st->cfg.target, st->dst_str);
-    snprintf(right, sizeof right, "%s%s  round %lu%s", kind_name(st->kind),
+    char method[64];
+    if (st->kind == KIND_TCP)
+        snprintf(method, sizeof method, "TCP port %d", st->cfg.port);
+    else
+        snprintf(method, sizeof method, "%s", kind_name(st->kind));
+    snprintf(right, sizeof right, "%s%s  round %lu%s", method,
              st->fell_back ? " [ICMP unavailable]" : "", st->rounds,
              st->paused ? "  PAUSED" : "");
     int pad = cols - (int)strlen(left) - (int)strlen(right) - 1;

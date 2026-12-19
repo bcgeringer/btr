@@ -2,7 +2,7 @@ Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
 Upstream-Name: btr
 
 Files: *
-Copyright: 2026 btr contributors
+Copyright: 2026 Brian Geringer <bcgeringer@gmail.com>
 License: GPL-3.0+
  This program is free software: you can redistribute it and/or modify it
  under the terms of the GNU General Public License as published by the Free

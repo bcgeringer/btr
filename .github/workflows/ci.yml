@@ -29,7 +29,14 @@ jobs:
     name: end-to-end (network namespaces)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      # actions/checkout cannot fetch from SHA-256 repositories when git is
+      # installed, as it is on the host runner; download a tarball instead.
+      - name: Get source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/${{ github.repository }}/tarball/${{ github.sha }}" > src.tar.gz
+          tar xzf src.tar.gz --strip-components=1
       - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - run: make
       - run: sh tests/netns.sh ./btr
@@ -39,7 +46,9 @@ jobs:
     runs-on: ubuntu-latest
     container: debian:stable
     steps:
-      - run: apt-get update && apt-get install -y build-essential debhelper devscripts
+      # Check out before installing devscripts (which pulls in git): without
+      # git, actions/checkout downloads a tarball, which works for SHA-256 repos.
       - uses: actions/checkout@v4
+      - run: apt-get update && apt-get install -y build-essential debhelper devscripts
       - run: dpkg-buildpackage -us -uc -b
       - run: dpkg -i ../btr_*.deb && btr --version && man -w btr || true

@@ -26,10 +26,22 @@ jobs:
       id-token: write
 
     steps:
+      # This repository uses SHA-256 object IDs, which actions/checkout cannot
+      # fetch, so check out with plain git. Credentials are not left behind.
       - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 1
+        env:
+          TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          REF: ${{ github.ref }}
+        run: |
+          git init -q --object-format=sha256 .
+          git remote add origin "https://github.com/$REPO.git"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 -w0)"
+          git -c http.extraheader="$auth" fetch -q --depth=1 origin "$SHA" ||
+            git -c http.extraheader="$auth" fetch -q --depth=1 origin "$REF"
+          git checkout -q --detach FETCH_HEAD
+          git log -1 --format='Checked out %H'
 
       - name: Run Claude Code Review
         id: claude-review

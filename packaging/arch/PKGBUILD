@@ -1,3 +1,4 @@
+# Maintainer: Brian Geringer <bcgeringer@gmail.com>
 # Builds btr from this source tree:  cd packaging/arch && makepkg -si
 pkgname=btr
 pkgver=0.1.0

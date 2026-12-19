@@ -1,7 +1,7 @@
 Source: btr
 Section: net
 Priority: optional
-Maintainer: btr contributors <btr@localhost>
+Maintainer: Brian Geringer <bcgeringer@gmail.com>
 Build-Depends: debhelper-compat (= 13)
 Standards-Version: 4.6.2
 Rules-Requires-Root: no

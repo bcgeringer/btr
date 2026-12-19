@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["debian:stable", "debian:oldstable", "ubuntu:24.04", "archlinux:latest", "alpine:latest"]
+    container: ${{ matrix.image }}
+    steps:
+      - name: Install build tools
+        run: |
+          case "${{ matrix.image }}" in
+            debian*|ubuntu*) apt-get update && apt-get install -y build-essential ;;
+            archlinux*)      pacman -Syu --noconfirm base-devel ;;
+            alpine*)         apk add build-base linux-headers ;;
+          esac
+      - uses: actions/checkout@v4
+      - run: make CFLAGS="-O2 -Werror"
+      - run: make check
+
+  netns:
+    name: end-to-end (network namespaces)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: make
+      - run: sh tests/netns.sh ./btr
+
+  deb:
+    name: Debian package
+    runs-on: ubuntu-latest
+    container: debian:stable
+    steps:
+      - run: apt-get update && apt-get install -y build-essential debhelper devscripts
+      - uses: actions/checkout@v4
+      - run: dpkg-buildpackage -us -uc -b
+      - run: dpkg -i ../btr_*.deb && btr --version && man -w btr || true

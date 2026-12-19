@@ -1,0 +1,18 @@
+Source: btr
+Section: net
+Priority: optional
+Maintainer: btr contributors <btr@localhost>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.6.2
+Rules-Requires-Root: no
+
+Package: btr
+Architecture: linux-any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: continuous traceroute with per-hop loss and latency
+ btr combines traceroute and ping: it discovers every router on the path to a
+ host and keeps probing each one, showing packet loss and round-trip time per
+ hop in an interactive display or as a text, JSON or CSV report.
+ .
+ It needs no root privileges: it uses unprivileged ICMP sockets where the
+ system allows them and falls back to UDP probes otherwise.

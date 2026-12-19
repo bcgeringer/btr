@@ -1,0 +1,155 @@
+.TH BTR 8 "December 2026" "btr 0.1.0" "System Administration"
+.SH NAME
+btr \- continuous traceroute with per-hop loss and latency
+.SH SYNOPSIS
+.B btr
+.RI [ options ]
+.I host
+.SH DESCRIPTION
+.B btr
+combines
+.BR traceroute (8)
+and
+.BR ping (8).
+It sends probes with increasing TTL (hop limit) toward
+.IR host ,
+finds every router on the path, and keeps probing each one. It shows packet
+loss and round-trip times per hop, live in an interactive display or as a
+report.
+.PP
+.B btr
+needs no root access. It picks the first method the system allows:
+.TP
+.B ICMP (unprivileged)
+Linux ping sockets, allowed for groups listed in
+.IR net.ipv4.ping_group_range .
+This sysctl is open by default on current Debian, Ubuntu, Fedora and Arch Linux.
+.TP
+.B ICMP (raw)
+Raw sockets, when run as root or with the
+.B cap_net_raw
+file capability. When this method is used,
+.B btr
+drops all privileges right after opening its socket.
+.TP
+.B UDP
+UDP probes, which work for any user. This method is used when neither ICMP
+method is available, or when it is asked for with
+.BR \-u .
+.SH OPTIONS
+.TP
+.BR \-4 ", " \-\-ipv4
+Use IPv4 only.
+.TP
+.BR \-6 ", " \-\-ipv6
+Use IPv6 only.
+.TP
+.BR \-u ", " \-\-udp
+Send UDP probes instead of ICMP echo requests.
+.TP
+.B \-\-icmp
+Require ICMP; exit with an error instead of falling back to UDP.
+.TP
+.BR \-P ", " \-\-port " \fIPORT\fR"
+Base destination port for UDP probes (default 33434). Each probe uses a
+different port above this one.
+.TP
+.BR \-i ", " \-\-interval " \fISECS\fR"
+Seconds per round. Every hop gets one probe per round (default 1, minimum 0.1).
+.TP
+.BR \-Z ", " \-\-timeout " \fISECS\fR"
+Seconds to wait for a reply before counting a probe as lost (default 3).
+.TP
+.BR \-f ", " \-\-first\-ttl " \fIN\fR"
+First hop to probe (default 1).
+.TP
+.BR \-m ", " \-\-max\-ttl " \fIN\fR"
+Maximum number of hops (default 30, maximum 64).
+.TP
+.BR \-s ", " \-\-psize " \fIBYTES\fR"
+Packet size including the IP header (default 64).
+.TP
+.BR \-I ", " \-\-interface " \fIIFACE\fR"
+Send probes from this network interface.
+.TP
+.BR \-a ", " \-\-address " \fIADDR\fR"
+Send probes from this source address.
+.TP
+.BR \-r ", " \-\-report
+Run for the cycle count, then print a text report. This is the default when
+standard output is not a terminal.
+.TP
+.BR \-w ", " \-\-report\-wide
+Like
+.BR \-r ,
+without truncating host names.
+.TP
+.BR \-j ", " \-\-json
+Run for the cycle count, then print JSON.
+.TP
+.BR \-C ", " \-\-csv
+Run for the cycle count, then print CSV.
+.TP
+.BR \-c ", " \-\-report\-cycles " \fIN\fR"
+Number of rounds to run (default 10 for reports; the interactive display runs
+until you quit).
+.TP
+.BR \-n ", " \-\-no\-dns
+Show IP addresses without resolving host names.
+.TP
+.BR \-b ", " \-\-show\-ips
+Show both host names and IP addresses.
+.SH INTERACTIVE KEYS
+.TP
+.BR q ", " Ctrl\-C
+Quit.
+.TP
+.BR p ", " space
+Pause or resume probing.
+.TP
+.B r
+Reset all statistics.
+.TP
+.B d
+Switch between the statistics table and the latency history graph.
+.TP
+.B n
+Toggle reverse DNS.
+.TP
+.B b
+Toggle showing IP addresses beside host names.
+.TP
+.BR ? ", " h
+Show help.
+.SH OUTPUT
+.TP
+.B Loss%
+Lost probes as a share of the probes that were either answered or timed out.
+Probes still in flight are not counted.
+.TP
+.B Snt
+Probes sent to this hop.
+.TP
+.BR Last ", " Avg ", " Best ", " Wrst ", " StDev
+Round-trip times in milliseconds.
+.PP
+.B ???
+marks a hop that has not answered. A trailing
+.B !
+marks a hop that answered with an ICMP "unreachable" error; the path ends at
+that hop. When one hop shows several addresses, the route is load-balanced and
+each probe may take a different path.
+.PP
+Loss at a middle hop that does not carry on to the later hops usually means
+that router limits how many ICMP replies it sends. It is not loss on the path.
+.SH EXIT STATUS
+0 on success, 1 on a runtime error (unknown host, no socket), 2 on bad usage.
+.SH ENVIRONMENT
+.TP
+.B NO_COLOR
+If set, the interactive display uses no colour.
+.SH SEE ALSO
+.BR mtr (8),
+.BR traceroute (8),
+.BR ping (8),
+.BR icmp (7)

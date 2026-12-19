@@ -146,6 +146,11 @@ static void draw_header(struct state *st, int cols)
               " Keys: q quit  p pause  r reset  d display  n DNS  b show IPs  ? help");
     sgr("0");
     eol();
+    if (st->send_errno) {
+        sgr("31");
+        ob_printf(" Cannot send probes: %.*s", cols > 22 ? cols - 22 : 0, strerror(st->send_errno));
+        sgr("0");
+    }
     eol();
 }
 

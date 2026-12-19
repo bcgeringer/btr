@@ -64,6 +64,9 @@ struct state {
     int                     paused;
     enum sock_kind          kind;
     int                     fell_back;                 /* ICMP unavailable, using UDP */
+    int                     send_errno;                /* last send failure, 0 = last send ok */
+    int                     last_send_errno;           /* most recent failure ever seen */
+    unsigned long           send_failures;
     time_t                  start_time;
 };
 

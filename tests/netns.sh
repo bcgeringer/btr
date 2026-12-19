@@ -100,6 +100,15 @@ else
     echo "FAIL unreachable network"; printf '%s\n' "$out" | sed 's/^/     /'; fail=1
 fi
 
+# A send the kernel refuses (no route) must be reported, not shown as plain loss.
+ip route add unreachable 10.66.0.0/16
+err=$("$BTR" -r -n -c 1 -i 0.1 -Z 0.5 10.66.0.1 2>&1 >/dev/null) || true
+if printf '%s' "$err" | grep -q 'could not be sent'; then
+    echo "ok   send failures are reported"
+else
+    echo "FAIL send failures are reported: got '$err'"; fail=1
+fi
+
 # --icmp must refuse to fall back.
 if $NOCAPS "$BTR" --icmp -r -c 1 10.0.2.2 >/dev/null 2>&1; then
     echo "FAIL --icmp without ICMP access should exit with an error"; fail=1

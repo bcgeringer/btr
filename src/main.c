@@ -165,7 +165,13 @@ static void sched_run(struct state *st, struct sched *s, struct prober *p,
             s->next_send = s->round_start;
             continue;
         }
-        prober_send(p, s->ttl, now);
+        int rc = prober_send(p, s->ttl, now);
+        if (rc < 0) {
+            st->send_errno = st->last_send_errno = -rc;
+            st->send_failures++;
+        } else {
+            st->send_errno = 0;
+        }
         hop_sent(st, s->ttl);
         s->ttl++;
         s->next_send = s->round_start;
@@ -323,6 +329,8 @@ int main(int argc, char **argv)
         if (tui && fds[1].revents) {
             char keys[32];
             ssize_t k = read(STDIN_FILENO, keys, sizeof keys);
+            if (k == 0 || (k < 0 && errno != EINTR && errno != EAGAIN))
+                got_signal = 1;   /* terminal went away */
             for (ssize_t i = 0; i < k; i++) {
                 enum tui_action a = tui_key(&st, (unsigned char)keys[i]);
                 if (a == ACT_QUIT) {
@@ -356,5 +364,8 @@ int main(int argc, char **argv)
     case OUT_CSV:  print_csv(&st); break;
     default:       print_report(&st); break;
     }
+    if (st.send_failures)
+        fprintf(stderr, "btr: %lu probe(s) could not be sent: %s\n", st.send_failures,
+                strerror(st.last_send_errno));
     return 0;
 }

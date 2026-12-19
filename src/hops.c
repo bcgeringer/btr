@@ -93,7 +93,8 @@ int hops_display_max(const struct state *st)
 {
     if (st->dest_hop)
         return st->dest_hop;
-    int m = st->max_seen;
+    /* One "???" row past the last reply shows that probing went further. */
+    int m = st->max_seen + 1;
     if (m < st->cfg.first_ttl)
         m = st->cfg.first_ttl;
     return m > st->cfg.max_ttl ? st->cfg.max_ttl : m;

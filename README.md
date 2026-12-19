@@ -27,6 +27,9 @@ CSV report.
      privileges right after opening its socket.
   3. **UDP probes**, which work for any user on any Linux. This is the
      automatic fallback, or ask for it with `-u`.
+
+  With `-T`, it sends **TCP SYN probes** instead, like `mtr -T`, again with
+  no root needed.
 - **No dependencies.** Plain C11, libc and pthreads. No ncurses, no libcap.
   Builds with glibc or musl.
 - IPv4 and IPv6, reverse DNS that never stalls probing, load-balanced (ECMP)
@@ -68,24 +71,40 @@ btr example.com                # interactive display
 btr -r -c 20 example.com       # 20 rounds, then a text report
 btr -j -c 10 example.com       # JSON, for scripts
 btr -6 -u -b example.com       # IPv6, UDP probes, show names and IPs
+btr -T -P 443 example.com      # TCP SYN probes to port 443
 ```
 
 | Option | Meaning |
 |---|---|
 | `-4` / `-6` | IPv4 / IPv6 only |
-| `-u`, `--icmp` | UDP probes / insist on ICMP |
+| `-u`, `-T`, `--icmp` | UDP probes / TCP SYN probes / insist on ICMP |
 | `-i SECS` | seconds per round (default 1) |
 | `-c N` | rounds to run (default 10 for reports) |
 | `-m N`, `-f N` | max hops (default 30) / first hop |
 | `-Z SECS` | probe timeout (default 3) |
 | `-s BYTES` | packet size (default 64) |
-| `-P PORT` | UDP base port (default 33434) |
+| `-P PORT` | TCP port (default 80) / UDP base port (default 33434) |
 | `-I IFACE`, `-a ADDR` | source interface / address |
 | `-r`, `-w`, `-j`, `-C` | report, wide report, JSON, CSV |
 | `-n`, `-b` | no DNS / show names and IPs |
 
 Interactive keys: `q` quit, `p` pause, `r` reset, `d` statistics ⇄ history
 graph, `n` DNS on/off, `b` IPs on/off, `?` help.
+
+### TCP probes (`-T`)
+
+Each probe is an ordinary TCP connection attempt to one port, so `-T` is the
+mode to use when a firewall drops ICMP and UDP but lets web traffic through.
+The destination counts as reached whether the port is open (SYN-ACK) or closed
+(RST). The connection is reset right away, so no data is sent.
+
+Unlike `mtr -T`, btr doesn't send raw packets, which is why it needs no root.
+The cost: the kernel resends an unanswered SYN after about 1 second, and an
+answer to the resent SYN can't be timed correctly. So a TCP probe waits at
+most 1 second, and slower answers count as lost.
+
+Some routers answer ICMP and UDP probes but not TCP ones, so a hop can show
+`???` in TCP mode only.
 
 ### Reading the results
 
@@ -100,8 +119,8 @@ graph, `n` DNS on/off, `b` IPs on/off, `?` help.
 - `make check`: argument handling and loopback probes in every mode.
 - `sh tests/netns.sh ./btr`: builds a private client → router → target network
   in unprivileged user and network namespaces. It checks raw ICMP, ping
-  sockets, UDP, automatic UDP fallback, and "unreachable" handling, over
-  IPv4 and IPv6. No root needed.
+  sockets, UDP, TCP (open and closed ports, slow answers), automatic UDP
+  fallback, and "unreachable" handling, over IPv4 and IPv6. No root needed.
 
 ## Layout
 

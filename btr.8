@@ -36,6 +36,21 @@ drops all privileges right after opening its socket.
 UDP probes, which work for any user. This method is used when neither ICMP
 method is available, or when it is asked for with
 .BR \-u .
+.TP
+.B TCP
+With
+.BR \-T ,
+each probe is a TCP connection attempt (a SYN) to one port, 80 by default.
+This works for any user, and it can get through firewalls that drop ICMP
+and UDP. The destination counts as reached whether the port is open (it
+answers SYN-ACK) or closed (it answers RST). The connection is then reset at
+once, so no data is ever sent.
+.IP
+Because these are ordinary connection attempts, the kernel resends a SYN that
+gets no answer after about one second. An answer to the resent SYN cannot be
+timed correctly, so a TCP probe waits at most one second, whatever
+.B \-Z
+says. Slower answers count as lost.
 .SH OPTIONS
 .TP
 .BR \-4 ", " \-\-ipv4
@@ -47,18 +62,24 @@ Use IPv6 only.
 .BR \-u ", " \-\-udp
 Send UDP probes instead of ICMP echo requests.
 .TP
+.BR \-T ", " \-\-tcp
+Send TCP SYN probes (connection attempts) instead of ICMP echo requests.
+.TP
 .B \-\-icmp
 Require ICMP; exit with an error instead of falling back to UDP.
 .TP
 .BR \-P ", " \-\-port " \fIPORT\fR"
-Base destination port for UDP probes (default 33434). Each probe uses a
-different port above this one.
+With
+.BR \-T ,
+the TCP port to probe (default 80). With UDP, the base destination port
+(default 33434): each probe uses a different port above this one.
 .TP
 .BR \-i ", " \-\-interval " \fISECS\fR"
 Seconds per round. Every hop gets one probe per round (default 1, minimum 0.1).
 .TP
 .BR \-Z ", " \-\-timeout " \fISECS\fR"
-Seconds to wait for a reply before counting a probe as lost (default 3).
+Seconds to wait for a reply before counting a probe as lost (default 3; at
+most 1 for TCP probes).
 .TP
 .BR \-f ", " \-\-first\-ttl " \fIN\fR"
 First hop to probe (default 1).

@@ -16,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/prctl.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <unistd.h>
 
@@ -38,8 +39,9 @@ static void usage(FILE *f)
 "  -4, --ipv4              use IPv4 only\n"
 "  -6, --ipv6              use IPv6 only\n"
 "  -u, --udp               send UDP probes instead of ICMP echo\n"
+"  -T, --tcp               send TCP SYN probes (connection attempts)\n"
 "      --icmp              require ICMP (fail instead of falling back to UDP)\n"
-"  -P, --port PORT         UDP base destination port (default 33434)\n"
+"  -P, --port PORT         TCP port (default 80), or UDP base port (default 33434)\n"
 "  -i, --interval SECS     seconds between rounds (default 1, minimum 0.1)\n"
 "  -Z, --timeout SECS      seconds before a probe counts as lost (default 3)\n"
 "  -f, --first-ttl N       first hop to probe (default 1)\n"
@@ -62,7 +64,8 @@ static void usage(FILE *f)
 "\n"
 "Without -r/-j/-C and on a terminal, btr runs an interactive display.\n"
 "No root needed: btr uses unprivileged ICMP sockets when the system allows\n"
-"them, raw sockets when it has CAP_NET_RAW, and UDP probes otherwise.\n",
+"them, raw sockets when it has CAP_NET_RAW, and UDP probes otherwise.\n"
+"TCP probes wait at most 1 second for an answer (see the man page).\n",
             MAX_TTL_LIMIT);
 }
 
@@ -185,7 +188,7 @@ int main(int argc, char **argv)
     struct config *cfg = &st.cfg;
     *cfg = (struct config){
         .family = AF_UNSPEC, .mode = MODE_ICMP, .first_ttl = 1, .max_ttl = 30,
-        .interval = 1.0, .timeout = 3.0, .count = -1, .psize = 64, .port = 33434,
+        .interval = 1.0, .timeout = 3.0, .count = -1, .psize = 64, .port = 0,
         .output = OUT_TUI,
     };
 
@@ -193,6 +196,7 @@ int main(int argc, char **argv)
     static const struct option longopts[] = {
         { "ipv4", no_argument, NULL, '4' },        { "ipv6", no_argument, NULL, '6' },
         { "udp", no_argument, NULL, 'u' },         { "icmp", no_argument, NULL, OPT_ICMP },
+        { "tcp", no_argument, NULL, 'T' },
         { "port", required_argument, NULL, 'P' },  { "interval", required_argument, NULL, 'i' },
         { "timeout", required_argument, NULL, 'Z' },
         { "first-ttl", required_argument, NULL, 'f' },
@@ -209,13 +213,14 @@ int main(int argc, char **argv)
     };
 
     int c;
-    while ((c = getopt_long(argc, argv, "46uP:i:Z:f:m:s:I:a:rwjCc:nbhv", longopts, NULL)) != -1) {
+    while ((c = getopt_long(argc, argv, "46uTP:i:Z:f:m:s:I:a:rwjCc:nbhv", longopts, NULL)) != -1) {
         switch (c) {
         case '4': cfg->family = AF_INET; break;
         case '6': cfg->family = AF_INET6; break;
         case 'u': cfg->mode = MODE_UDP; cfg->mode_forced = 1; break;
+        case 'T': cfg->mode = MODE_TCP; cfg->mode_forced = 1; break;
         case OPT_ICMP: cfg->mode = MODE_ICMP; cfg->mode_forced = 1; break;
-        case 'P': cfg->port = (int)parse_num(optarg, "port", 1, 65535 - PROBE_RING); break;
+        case 'P': cfg->port = (int)parse_num(optarg, "port", 1, 65535); break;
         case 'i': cfg->interval = parse_num(optarg, "interval", 0.1, 3600); break;
         case 'Z': cfg->timeout = parse_num(optarg, "timeout", 0.1, 60); break;
         case 'f': cfg->first_ttl = (int)parse_num(optarg, "first TTL", 1, MAX_TTL_LIMIT); break;
@@ -240,6 +245,17 @@ int main(int argc, char **argv)
         return 2;
     }
     cfg->target = argv[optind];
+    if (cfg->mode == MODE_TCP && cfg->port == 0)
+        cfg->port = 80;
+    if (cfg->mode != MODE_TCP) {
+        /* UDP probes use ports PORT .. PORT+PROBE_RING-1 (also the ICMP fallback). */
+        if (cfg->port == 0)
+            cfg->port = 33434;
+        if (cfg->port > 65535 - PROBE_RING) {
+            fprintf(stderr, "btr: UDP base port must be at most %d\n", 65535 - PROBE_RING);
+            return 2;
+        }
+    }
     if (cfg->first_ttl > cfg->max_ttl) {
         fprintf(stderr, "btr: first TTL (%d) is above max TTL (%d)\n", cfg->first_ttl,
                 cfg->max_ttl);
@@ -264,6 +280,14 @@ int main(int argc, char **argv)
     }
     drop_privileges();
     st.kind = p.kind;
+    if (p.kind == KIND_TCP) {
+        /* One socket per in-flight probe: allow as many as the hard limit does. */
+        struct rlimit rl;
+        if (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur < rl.rlim_max) {
+            rl.rlim_cur = rl.rlim_max;
+            setrlimit(RLIMIT_NOFILE, &rl);
+        }
+    }
     st.start_time = time(NULL);
     if (st.fell_back && cfg->output != OUT_TUI)
         fprintf(stderr, "btr: ICMP sockets not permitted, using UDP probes "
@@ -312,21 +336,21 @@ int main(int argc, char **argv)
             double d = ts_ms(&now, &s.next_send);
             if (d < wait) wait = d < 0 ? 0 : (int)d + 1;
         }
-        struct pollfd fds[2] = {
-            { .fd = p.fd, .events = POLLIN },
-            { .fd = STDIN_FILENO, .events = POLLIN },
-        };
-        int n = poll(fds, tui ? 2 : 1, wait);
+        static struct pollfd fds[PROBE_RING + 1];
+        int nfds = 0;
+        if (tui)
+            fds[nfds++] = (struct pollfd){ .fd = STDIN_FILENO, .events = POLLIN };
+        int first = nfds;
+        nfds += prober_pollfds(&p, fds + first, PROBE_RING);
+        int n = poll(fds, (nfds_t)nfds, wait);
         if (n < 0 && errno != EINTR)
             break;
         if (n <= 0)
             continue;
 
-        if (fds[0].revents) {
-            prober_recv(&p, on_reply, &st);
-            dirty = 1;
-        }
-        if (tui && fds[1].revents) {
+        prober_handle(&p, fds + first, nfds - first, on_reply, &st);
+        dirty = 1;
+        if (tui && fds[0].revents) {
             char keys[32];
             ssize_t k = read(STDIN_FILENO, keys, sizeof keys);
             if (k == 0 || (k < 0 && errno != EINTR && errno != EAGAIN))

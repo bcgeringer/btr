@@ -15,8 +15,8 @@
 #define PROBE_RING    4096   /* in-flight probe slots; also the probe id space */
 #define MAX_PSIZE     9000
 
-enum probe_mode { MODE_ICMP, MODE_UDP };
-enum sock_kind  { KIND_ICMP_DGRAM, KIND_ICMP_RAW, KIND_UDP };
+enum probe_mode { MODE_ICMP, MODE_UDP, MODE_TCP };
+enum sock_kind  { KIND_ICMP_DGRAM, KIND_ICMP_RAW, KIND_UDP, KIND_TCP };
 enum reply_type { REPLY_TTL, REPLY_DEST, REPLY_UNREACH };
 enum output     { OUT_TUI, OUT_REPORT, OUT_JSON, OUT_CSV };
 
@@ -31,7 +31,7 @@ struct config {
     double          timeout;      /* seconds before a probe counts as lost */
     int             count;        /* rounds to run, 0 = forever */
     int             psize;        /* total packet size, IP header included */
-    int             port;         /* UDP base destination port */
+    int             port;         /* UDP base port, or TCP destination port */
     int             no_dns;
     int             show_ips;
     int             wide;

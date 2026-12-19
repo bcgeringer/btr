@@ -29,6 +29,11 @@ for dst in 127.0.0.1 ::1; do
     done
 done
 
+out=$("$BTR" -T -P 9 -j -n -c 2 -i 0.1 127.0.0.1 2>/dev/null)
+printf '%s' "$out" | grep -q '"method": "TCP"' && printf '%s' "$out" | grep -q '"reached": true' &&
+    ok "loopback TCP (closed port answers RST)" || bad "loopback TCP"
+"$BTR" -u -P 65000 x >/dev/null 2>&1; [ $? -eq 2 ] && ok "UDP base port range checked" || bad "UDP base port range checked"
+
 out=$("$BTR" -C -n -c 2 -i 0.1 127.0.0.1)
 [ "$(printf '%s\n' "$out" | head -1 | cut -d, -f1)" = hop ] && ok "csv header" || bad "csv header"
 "$BTR" -r -n -c 2 -i 0.1 127.0.0.1 | grep -q '^  1\.|-- 127\.0\.0\.1' && ok "text report" || bad "text report"
